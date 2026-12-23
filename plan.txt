@@ -1,0 +1,557 @@
+================================================================================
+ FASTAPI BACKEND PLAN v2 - Industry-Level Structure
+     5 LangGraph workflows | one-time demo | learning record
+================================================================================
+Status : PLAN v2 - agreed before coding starts
+Date   : 2026-12-22
+Scope  : Backend for ALL five workflow patterns (for the future frontend
+         demo). No code until this plan is confirmed -> start Phase 1.
+
+--------------------------------------------------------------------------------
+0. GOAL & SCOPE
+--------------------------------------------------------------------------------
+Expose the five LangGraph workflows created during learning as a professional,
+industry-level FastAPI service:
+
+  1  Sequential      project.py            raw text -> edit -> script
+  2  Parallel        parallel_workflow.py  fan-out 3 checks -> merged scores
+  3  Conditional+RAG conditiona_rag.py     classify -> route -> retrieve/answer
+  4  Iterative       iterative.py          writer <-> reviewer loop (auto)
+  5  Human-in-loop   (built here)          graph pauses -> human verdict
+
+Style rules (agreed):
+  * Only required comments - docstrings where they add real value (endpoint
+    purpose, non-obvious logic). No line-by-line narration, no dead code.
+  * Industry layering: routes -> controllers -> services -> repository,
+    with middleware, schemas, core config/logging/exceptions as separate
+    layers. One responsibility per file.
+  * Learning scripts stay untouched as reference; backend ports their logic
+    into importable modules (no input(), no prints -> return state + logging).
+
+--------------------------------------------------------------------------------
+1. DECISIONS (taken during discussion)
+--------------------------------------------------------------------------------
+D1  Execution style ......... Background jobs + polling for ALL workflows
+                               POST returns run_id (202), GET /runs/{id}
+                               gives status/result. LLM runs take 30-90s.
+D2  Human-in-loop ........... LangGraph interrupt() + MemorySaver checkpointer;
+                               thread_id = run_id; resume with Command(resume=)
+D3  Location ................ D:\AI\Langgraph\backend\
+D4  Runtime ................. Python 3.12 (.venv), langgraph 1.2.25
+                               (verified: interrupt, Command, MemorySaver OK),
+                               fastapi + uvicorn, GPU Qwen2.5-1.5B shared
+D5  Run store ............... In-memory repository (dict + lock) - demo scope,
+                               repository layer keeps a future DB swap easy
+D6  Model lifecycle ......... Loaded once at app startup (lifespan), shared by
+                               every workflow (~3 GB VRAM fp16)
+D7  Concurrency ............. Single background worker (queue): one graph run
+                               at a time - generation on one model is not
+                               safe to run concurrently
+D8  Layering ................ route (thin) -> controller -> service ->
+                               repository  |  middleware cross-cutting
+                               |  workflows = domain (LangGraph) only
+
+--------------------------------------------------------------------------------
+2. WORKFLOW MAP (memory - merged from workflow_map.txt, file deleted)
+--------------------------------------------------------------------------------
+2.1 Classification of every file in D:\AI\Langgraph
+
+ #  Pattern                   File                    Status
+ -  ------------------------- ----------------------- -----------------------
+ 1  Sequential                project.py              INTENDED, incomplete
+ 2  Parallel (fan-out/fan-in) parallel_workflow.py    Working
+ 3  Conditional + RAG         conditiona_rag.py       Working
+ 4  Iterative (self-review)   iterative.py            Working, verified
+ 5  Human-in-loop (alt.)      plan.txt Phase 6        Not built yet
+    Not a workflow            states.py               state experiments
+    Support                   requirement.txt, .env, .venv
+    RAG data                  academics_handbook.pdf, fee_structure.pdf
+
+2.2 File-by-file details
+
+ [1] project.py -> SEQUENTIAL
+     State   : pipelineState { raw_input, edited_text, script_txt, final_output }
+     Nodes   : editior_node (grammar/spelling) -> scriptwriter_node (script)
+     Learn   : linear chain, passing output through state keys
+     Status  : nodes defined but graph NEVER assembled (no StateGraph/edges);
+               line 21 broken string (model_id = 5B-Instruct"); __main__
+               only does a direct LLM call. Must be rebuilt in Phase 2.
+
+ [2] parallel_workflow.py -> PARALLEL
+     State   : AnalyzerState { raw_text, safety_score: Annotated[dict,
+               merge_score_dicts] } - custom reducer
+     Nodes   : toxicity_node, copyright_node, culture_node
+     Edges   : 3x START->node + 3x node->END (fan-out/fan-in)
+     Learn   : custom Annotated reducer instead of add_messages; multiple
+               entry edges from START; merging branch results into one key
+
+ [3] conditiona_rag.py -> CONDITIONAL + RAG
+     State   : State { programme, messages (add_messages), query_type,
+               retrived_context }
+     Flow    : classifier -> route_query -> academic_rag | fee_rag | general
+               -> response -> END
+     RAG     : PyPDFLoader + RecursiveCharacterTextSplitter(800/100) + FAISS
+               + all-MiniLM-L6-v2 (cuda); 2 retrievers from the 2 PDFs, k=4
+     Learn   : add_conditional_edges + router fn; LLM classifier; retrieval
+               vs no-retrieval path; prompt-echo stripping via llm_complete()
+
+ [4] iterative.py -> ITERATIVE
+     State   : State { topic, messages, draft, review_feedback, is_approved,
+               attempt }
+     Flow    : Writer -> tools(duckduckgo) -> extract_draft -> reviewer ->
+               conditional: approved END | attempt<3 -> Writer
+     Learn   : conditional back-edge loop, attempt guard, marker-based tool
+               calling ("SEARCH: query" - local HF pipeline has no native
+               bind_tools), VERDICT/FEEDBACK parsing
+     Status  : FIXED + VERIFIED 2026-12-22 (approve loop OK, emoji console
+               fix OK, search-tool path tested OK)
+
+ [5] human-in-loop -> HUMAN-IN-THE-LOOP (the alternative)
+     Decided : interrupt() + MemorySaver (langgraph 1.2.25 verified),
+               thread_id = run_id, Command(resume=...) to continue
+     Human   : APPROVE or REJECT ONLY + feedback max 50 words.
+               No editing, no other actions (Q1 answer).
+     Status  : designed here, built in Phase 6
+
+ [other] states.py = TypedDict vs Pydantic vs dataclass vs MessagesState
+               experiments (learning file, not a workflow)
+
+2.3 What is missing / broken (honest list)
+  - project.py: graph never built + broken model_id string
+  - human-in-loop: designed only
+  - every script loads the model alone -> backend unifies this (Phase 2)
+  - requirement.txt: no fastapi/uvicorn yet; langchain-community listed twice
+
+2.4 Learning summary (what the demo shows)
+  1. State definition    - TypedDict + Annotated reducers (states.py)
+  2. Sequential chain    - linear node wiring (project.py)
+  3. Parallel fan-out/in - custom reducer merging (parallel_workflow.py)
+  4. Conditional routing - router fn + RAG branches (conditiona_rag.py)
+  5. Iterative loop      - back-edge + attempt guard + self-review (iterative.py)
+  6. Human-in-the-loop   - interrupt/resume, approve/reject + <=50w feedback
+  7. Tool calling        - marker SEARCH workaround for local HF models
+
+--------------------------------------------------------------------------------
+3. TARGET FILE STRUCTURE (industry level)
+--------------------------------------------------------------------------------
+backend/
+├── app/
+│   ├── __init__.py
+│   ├── main.py                 app factory, lifespan (model load), registers
+│   │                           middleware + v1 router, exception handlers
+│   ├── core/
+│   │   ├── __init__.py
+│   │   ├── config.py           pydantic-settings (env-driven, .env.example)
+│   │   ├── logging.py          logging setup - single place, no prints
+│   │   └── exceptions.py       domain exceptions + fastapi handlers
+│   ├── middleware/
+│   │   ├── __init__.py
+│   │   ├── request_id.py       X-Request-ID in/out + contextvar for logs
+│   │   └── timing.py           method, path, status, duration access log
+│   ├── api/
+│   │   ├── __init__.py
+│   │   ├── deps.py             shared dependencies (settings, repository)
+│   │   └── v1/
+│   │       ├── __init__.py
+│   │       ├── router.py       aggregates all v1 route modules
+│   │       └── routes/         THIN: path + method + controller call only
+│   │           ├── __init__.py
+│   │           ├── health.py       GET  /health
+│   │           ├── runs.py         GET  /api/v1/runs/{run_id}   (shared)
+│   │           ├── sequential.py   POST /api/v1/sequential/runs
+│   │           ├── parallel.py     POST /api/v1/parallel/runs
+│   │           ├── conditional.py  POST /api/v1/conditional/query
+│   │           ├── iterative.py    POST /api/v1/iterative/runs
+│   │           └── human.py        POST /api/v1/human/runs
+│   │                               POST /api/v1/human/runs/{id}/review
+│   ├── controllers/            parse/validate via schemas, call services,
+│   │   ├── __init__.py         shape responses. NO business logic.
+│   │   ├── health_controller.py
+│   │   ├── run_controller.py
+│   │   ├── sequential_controller.py
+│   │   ├── parallel_controller.py
+│   │   ├── conditional_controller.py
+│   │   ├── iterative_controller.py
+│   │   └── human_controller.py
+│   ├── services/               business logic
+│   │   ├── __init__.py
+│   │   ├── run_service.py      create run, enqueue, read status/result
+│   │   └── worker.py           single background worker thread + FIFO queue
+│   ├── repository/             persistence boundary (D5: in-memory now)
+│   │   ├── __init__.py
+│   │   └── run_repository.py   CRUD for run records (swap for DB later)
+│   ├── schemas/                DTOs - pydantic request/response models
+│   │   ├── __init__.py
+│   │   ├── common.py           ErrorEnvelope, RunStatus enum
+│   │   └── runs.py             RunCreate, RunView, ReviewSubmit, Interrupt
+│   └── workflows/              domain: LangGraph graphs ONLY
+│       ├── __init__.py
+│       ├── llm.py              tokenizer/model/pipelines/LLM singletons
+│       ├── sequential.py       build_sequential_graph()
+│       ├── parallel.py         build_parallel_graph()
+│       ├── conditional_rag.py  build_conditional_graph() + 2 retrievers
+│       ├── iterative.py        build_iterative_graph()
+│       └── human_loop.py       build_human_graph() (interrupt at review)
+├── requirements.txt            fastapi, uvicorn[standard], pydantic-settings,
+│                               + existing langgraph/langchain stack
+└── .env.example                documented env keys, no secrets
+
+Run:  cd backend && uvicorn app.main:app --reload
+
+Layer rule (D8):  route -> controller -> service -> repository
+                  middleware = cross-cutting (request-id, timing, CORS)
+                  workflows  = LangGraph graphs, called by services only,
+                               never imported from routes/controllers
+
+--------------------------------------------------------------------------------
+4. API SURFACE (draft)
+--------------------------------------------------------------------------------
+POST /api/v1/sequential/runs
+     body  { "raw_text": "..." }
+     202   { run_id, workflow: "sequential", status: "queued" }
+
+POST /api/v1/parallel/runs
+     body  { "raw_text": "..." }
+     202   { run_id, workflow: "parallel", status: "queued" }
+
+POST /api/v1/conditional/query
+     body  { "query": "...", "programme": "BCA|BBA|B.Com (H)" }
+     202   { run_id, workflow: "conditional", status: "queued" }
+
+POST /api/v1/iterative/runs
+     body  { "topic": "..." }
+     202   { run_id, workflow: "iterative", status: "queued" }
+
+POST /api/v1/human/runs
+     body  { "topic": "..." }
+     202   { run_id, workflow: "human", status: "waiting_for_human",
+             interrupt: { draft, attempt } }
+
+POST /api/v1/human/runs/{run_id}/review
+     body  { "approved": true|false, "feedback": "<max 50 words>" }
+     rule   APPROVE/REJECT ONLY + feedback <= 50 words, no editing (Q1).
+     200/202  resumes graph; may return next interrupt (rejected -> new draft)
+
+GET  /api/v1/runs/{run_id}
+     200   { run_id, workflow, status, state: { ...workflow fields... },
+             error: null }
+     state examples:
+       sequential  { edited_text, script_txt }
+       parallel    { safety_score: { toxicity, copyright_risk,
+                     cultural_sensitivity } }
+       conditional { query_type, retrieved_context, answer }
+       iterative   { draft, attempt, is_approved, review_feedback, final_post }
+       human       { draft, attempt, verdict, review_feedback, final_post }
+
+GET  /health   ->  { status: "ok", model_loaded: true }
+
+Status transitions:
+  queued -> running -> completed | failed
+                   \-> waiting_for_human -> running (after review POST)
+
+Error envelope (all errors):  { "error": { "code", "message", "request_id" } }
+
+--------------------------------------------------------------------------------
+5. PHASES
+--------------------------------------------------------------------------------
+
+PHASE 1 - Foundation (structure, middleware, health)          [DONE 2026-12-22]
+  [x] create backend/ tree with every empty module (section 3)
+  [x] requirements.txt, .env.example, core/config.py, core/logging.py
+  [x] core/exceptions.py + global handlers (error envelope)
+  [x] middleware: request_id, timing
+  [x] main.py app factory + lifespan placeholder; health route->controller
+  [x] verify: uvicorn starts, GET /health ok, request-id + timing in logs
+  Acceptance: layered server runs, health answers, middleware visible.
+
+PHASE 2 - Shared workflow layer (port all 4 existing graphs)  [DONE 2026-12-23]
+  [x] workflows/llm.py singletons (tokenizer, model, writer/reviewer LLMs)
+  [x] workflows/sequential.py - REBUILD project.py as a real 2-node graph
+      (also fixes its broken model_id / missing StateGraph)
+  [x] workflows/parallel.py - port 3 branches + merge_score_dicts reducer
+  [x] workflows/conditional_rag.py - port classifier/router/2 FAISS retrievers
+      (built once at startup, not per request)
+  [x] workflows/iterative.py - port verified logic (writer/tools/extract/
+      reviewer, SEARCH marker, verdict parsing) -> returns state, logging
+  [x] smoke: run each graph in-process, inspect returned state
+  Acceptance: 4 graphs run without console input, return state dicts.
+
+PHASE 3 - Run infrastructure (jobs + polling core)         [DONE 2026-12-23]
+  [x] schemas/common.py + schemas/runs.py (RunCreate variants, RunView,
+      ReviewSubmit, InterruptPayload, RunStatus enum)
+  [x] repository/run_repository.py (thread-safe in-memory CRUD)
+  [x] services/worker.py (single FIFO worker thread, graph invoked off the
+      event loop) + services/run_service.py (create/enqueue/status)
+  [x] api/deps.py; routes/runs.py + run_controller -> GET /runs/{id}
+  [x] errors: validation 422, unknown run 404, worker crash -> failed+message
+  [x] verify: in-process enqueue + HTTP poll (POST routes arrive in Phases
+      4-5) -> queued -> running -> completed|failed observed
+  Acceptance: job lifecycle observable over HTTP, concurrent POSTs safe.
+
+PHASE 4 - Iterative API (first full workflow end-to-end)   [DONE 2026-12-23]
+  [x] routes/iterative.py + iterative_controller (thin -> service)
+  [x] service builds build_iterative_graph() and stores final state
+      (workflow registry from Phase 3; get_request_id dep correlates
+      worker logs with the creating request)
+  [x] curl: topic -> poll -> final post + attempts + approved flag
+      (final_post added to IterativeState, set on approval)
+  Acceptance: auto review loop fully observable over HTTP.
+
+PHASE 5 - Sequential, Parallel, Conditional APIs           [DONE 2026-12-23]
+  [x] routes + controllers for the three (reuse run_service unchanged)
+  [x] conditional: retrievers built at startup; response exposes query_type
+      + which branch ran (branch state set by the node that ran);
+      parallel: merged safety_score in state
+  [x] curl: one demo per workflow, states verified
+  Acceptance: 3 more workflows run over HTTP via the same infra.
+
+PHASE 6 - Human-in-loop API (interrupt + checkpointer)    [DONE 2026-12-23]
+  [x] workflows/human_loop.py: writer -> extract -> human_review
+      interrupt(payload) -> router (approved END | rejected -> writer,
+      attempt cap 3); MemorySaver, thread_id = run_id
+  [x] routes/human.py + human_controller: POST run (invoke until first
+      interrupt -> waiting_for_human + draft), POST review
+      (Command(resume={approved, feedback})); validation: bool approved,
+      feedback <= 50 words (422 otherwise)
+  [x] verify: reject twice -> third draft -> approve; transitions correct
+  Acceptance: graph truly pauses/resumes; only approve/reject + <=50 word
+  feedback accepted; rejected drafts rewritten with human feedback.
+
+PHASE 7 - Production polish                               [DONE 2026-12-23]
+  [x] CORS middleware (frontend-ready), consistent error envelope review
+  [x] comments pass: ONLY required comments (style rule)
+  [x] remove any leftover prints; logging via core/logging only
+  [x] graceful shutdown: worker stops, queue drained, GPU freed
+  Acceptance: style review passes; clean shutdown on Ctrl+C.
+
+--------------------------------------------------------------------------------
+6. RISKS / NOTES
+--------------------------------------------------------------------------------
+R1  interrupt() semantics vary across langgraph versions - verified on
+    1.2.25 (interrupt, Command, MemorySaver import OK); pin the version.
+R2  Blocking graph.invoke must never run on the event loop -> always via
+    the single worker thread (D7).
+R3  DuckDuckGo search can fail (network) - ToolNode already converts tool
+    errors into messages; workflow continues.
+R4  In-memory repository loses runs on restart - acceptable for demo (D5),
+    repository layer keeps a later DB swap cheap.
+R5  Emoji in model output crashed Windows cp1252 before - fixed in
+    iterative.py (utf-8 + errors="replace"); backend uses logging only.
+R6  conditional RAG needs FAISS + PDFs at startup - build retrievers once
+    in lifespan, fail fast with a clear error if PDFs are missing.
+R7  project.py is broken (never assembled, bad string) - Phase 2 rebuilds
+    it from its node logic, not a copy-paste.
+
+--------------------------------------------------------------------------------
+7. OPEN QUESTIONS (defaults apply unless changed)
+--------------------------------------------------------------------------------
+Q1  RESOLVED (2026-12-22): human = APPROVE/REJECT only + feedback max 50
+    words. No editing, no other actions.
+Q2  Persist run history (SQLite) after the demo?        [default: memory only]
+Q3  Simple HTML page later, or curl-only demo?          [default: curl-only]
+Q4  Optional AI pre-review inside the human workflow?   [default: no]
+
+--------------------------------------------------------------------------------
+8. CHANGE LOG
+--------------------------------------------------------------------------------
+2026-12-22  plan v1: decisions D1-D7, phases 1-6, scope = iterative + human.
+2026-12-22  iterative.py fixed + verified (approve loop, emoji fix, search
+            tool path components tested).
+2026-12-22  Q1 resolved: approve/reject + <= 50 word feedback, no editing.
+2026-12-22  workflow_map.txt created: all files classified vs 5 patterns.
+2026-12-22  plan v2 (this file): scope expanded to ALL 5 workflows;
+            industry layering added (D8: route/controller/service/repository
+            + middleware/core/schemas); workflow_map.txt MERGED into
+            section 2 and DELETED; phases renumbered 1-8; risks R6-R7 added.
+2026-12-22  Phase 1 DONE: full backend tree (routes/controllers/services/
+            repository/schemas/workflows/core/middleware), config + logging
+            + exceptions with error envelope, request-id and timing
+            middleware, health endpoint. Deps installed (fastapi 0.168.4,
+            uvicorn 0.58.0, pydantic-settings 2.16.4, httpx, pytest; pip
+            bootstrapped via ensurepip). Bug found + fixed during verify:
+            FastAPI 0.168 raises starlette.exceptions.HTTPException for
+            routing 404/405 - handler now registered under both classes.
+            Verified over HTTP: health 200, X-Request-ID generate+echo,
+            404/405 error envelope, timing logs with request ids.
+
+2026-12-23  Phase 2 DONE: shared llm.py singletons (writer/reviewer/general/
+            short ChatHuggingFace, loaded once, thread-safe) + all 4 graphs
+            ported: sequential (rebuilt from broken project.py), parallel
+            (3 branches + merge_score_dicts reducer), conditional_rag
+            (classifier + 2 FAISS retrievers built at startup), iterative
+            (verified SEARCH-marker logic). Lifespan now loads model +
+            retrievers; app.state.model_loaded reflects it. Smoke passed in
+            ONE process (single model load): sequential 34s, parallel 5s,
+            conditional 21s (correct fee answer from PDF: Rs 85,000),
+            iterative 49s (approved attempt 1). Prompt-calibration fix:
+            long scoring prompts made the 1.5B model return constant 85/95;
+            short "Reply with only the number" prompts give directional
+            scores (toxic 85 vs clean 25/50).
+
+2026-12-23  Phase 8 (tests & demonstration) REMOVED from scope by decision;
+            tests/ + demo.ps1 dropped from the target tree too.
+            Phase 3 DONE: schemas (RunStatus enum, ErrorEnvelope,
+            RunCreate variants, RunView, ReviewSubmit <=50-word validator,
+            InterruptPayload), thread-safe in-memory RunRepository (copies
+            on read/write), single FIFO Worker thread (request-id carried
+            into worker logs; crash -> status failed + message, queue
+            survives), run_service (workflow registry for the 4 ported
+            graphs: inputs -> initial state; create/get; public state
+            sanitization drops "messages" and stringifies non-JSON values),
+            deps + GET /api/v1/runs/{id} via route -> controller ->
+            service; worker started in lifespan; ErrorEnvelope now builds
+            the shared error response. Verified in-process (POST routes
+            arrive in Phases 4-5): lifecycle queued->running->completed
+            polled over HTTP (parallel scores + conditional RAG
+            query_type=fee), 3 concurrent creates -> distinct ids, all
+            completed; 404 envelope with request-id echo; simulated worker
+            crash -> failed + message and the queue kept running.
+
+2026-12-23  Phase 3 REVIEWED + FIXED before Phase 4: conditional RAG's
+            final answer existed only inside messages (which GET state
+            drops) -> ConditionalState gained answer, response_node now
+            returns it; verified answer visible ("tuition fee ... Rs.
+            85,000"). Full re-verification: 9 in-process checks (schema
+            validators, lifecycle, 3-thread concurrency, 404/405/unknown-
+            workflow envelopes, crash -> failed + queue survives, RAG
+            answer) + real uvicorn HTTP checks (health, 404/405 envelopes,
+            X-Request-ID echo) using cd backend && uvicorn.
+            Phase 4 DONE: POST /api/v1/iterative/runs -> 202 RunQueued
+            {run_id, workflow, status} via route -> iterative_controller
+            -> run_service; get_request_id dependency carries the request
+            id into worker logs; final_post added to IterativeState (set
+            by reviewer on approval, "" otherwise; init in state mapper)
+            to satisfy the section 4 contract. Verified over HTTP with
+            curl: POST -> 202 queued; poll 19x -> completed with draft
+            613 chars, attempt=1, is_approved=true, review_feedback,
+            final_post (613 chars); POST {} -> 422 "Field required" and
+            POST topic="" -> 422 "at least 1 character" (first live
+            exercise of the 422 error envelope).
+
+2026-12-23  Phase 4 RE-CHECKED before Phase 5 (working): fresh server ->
+            POST -> 202 -> completed (draft/final_post 1576 chars,
+            attempt 1, approved), 422 intact.
+            Phase 5 DONE: routes + controllers for sequential (POST
+            /api/v1/sequential/runs), parallel (POST /api/v1/parallel/runs)
+            and conditional (POST /api/v1/conditional/query) - all thin,
+            run_service reused unchanged; conditional_rag gained a
+            branch state key (academic_rag | fee_rag | general, written by
+            the node that ran) so the response exposes query_type + which
+            branch, per the checklist. Verified over HTTP: sequential
+            completed (edited_text 151c with grammar fixed, script_txt
+            2195c), parallel completed (safety_score toxicity=25
+            copyright_risk=50 cultural_sensitivity=50), conditional
+            completed (query_type=fee, branch=fee_rag, answer "Rs. 85,000
+            annually", retrieved_context 2601c, messages hidden); 3x 422
+            envelopes (missing raw_text; missing query+programme; missing
+            programme). Note: first verify attempt hit a PowerShell
+            harness bug (function Write-Output captured into the return
+            value) - backend was fine, runs asserted via server-log ids.
+            Phase 5 REVIEW found + fixed 1 real bug: general branch
+            returned the internal sentinel "NO_RETRIEVAL_NEEDED" as
+            retrieved_context in GET /runs/{id} (plumbing leaked to
+            clients) -> now "" and response_node branches on empty.
+            Coverage gap closed: all 3 conditional branches now e2e
+            tested over HTTP - general (branch=general, context empty,
+            no sentinel anywhere in response), academic
+            (branch=academic_rag, context 2958c, attendance answer),
+            fee (earlier run). Left as-is: programme accepts any
+            non-empty value (hard-constraining to BCA|BBA|B.Com (H)
+            would 422 legitimate future values; prompt works either way).
+
+2026-12-23  Phase 6 DONE: human-in-loop API. New workflows/human_loop.py
+            (writer -> extract -> human_review with interrupt(payload) ->
+            router; approved END | rejected -> writer, attempt cap 3;
+            module-level MemorySaver, thread_id = run_id); worker gained
+            resume support (RunJob.thread_id/resume) and now detects
+            __interrupt__ -> status waiting_for_human + interrupt payload
+            (also: _public_state drops __interrupt__ like messages);
+            run_service gained human registry + create_human_run /
+            submit_review / _await_human (sync handler blocks until the
+            next interrupt, per plan "invoke until first interrupt", so
+            the 202 body carries interrupt {draft, attempt}); new errors
+            RunNotWaitingError 409 + RunFailedError 500; routes/human.py
+            POST /api/v1/human/runs + POST /api/v1/human/runs/{id}/review
+            -> 202 HumanRunAccepted {run_id, workflow, status, interrupt}.
+            Bug found+fixed during first e2e: the initial human invoke
+            went through generic create_run which did not pass thread_id,
+            so the compiled checkpointer raised "Checkpointer requires
+            ... configurable keys" -> thread_id=run_id for human jobs.
+            e2e ALL PASSED: create -> 202 waiting_for_human interrupt
+            draft1 (1361c, attempt 1); GET while waiting (state has
+            draft/attempt/verdict/final_post, no messages or
+            __interrupt__ leak); reject x2 -> attempt 2 then 3, each with
+            a NEW draft visibly addressing the feedback (hook, then CTA);
+            approve -> 202 completed, interrupt null, final_post ==
+            approved draft3 (2090c), verdict approved; error paths 409
+            run_not_waiting (completed run), 422 missing approved, 422
+            wrong approved type, 422 51-word feedback ("at most 50
+            words"), 422 missing topic, 404 unknown run; regression:
+            conditional workflow still completes (worker changes are
+            backward compatible). Server-log transitions match plan
+            exactly: queued -> running -> waiting_for_human -> running
+            (x3 resumes) -> completed.
+
+2026-12-23  Phase 7 DONE: production polish.
+            CORS: CORSMiddleware added innermost (preflights/errors still
+            get request-id + access logs), origins from env CORS_ORIGINS
+            via settings.cors_origin_list (.env.example already documents
+            it), expose X-Request-ID, credentials off (demo frontend).
+            Error-envelope review found + fixed a real bug: unhandled 500s
+            reported request_id "-" with no X-Request-ID header because
+            ServerErrorMiddleware sits OUTSIDE our middleware and the
+            contextvar was already reset -> id now stored in ASGI scope
+            state by RequestIdMiddleware, handle_unexpected reads it and
+            sets the header itself. Verified all envelopes share
+            {error:{code,message,request_id}}: 404 route, 405, 422, 404
+            run_not_found, 500 internal_error.
+            Style pass: 0 prints, 0 TODO/FIXME, no logging config outside
+            core/logging (no basicConfig/dictConfig anywhere), 10 comments
+            left - every one is a non-obvious "why" (middleware order,
+            checkpointer thread_id, etc.), nothing to remove.
+            Graceful shutdown: worker.stop() enqueues a sentinel behind
+            pending jobs so the FIFO drains first (120s timeout -> warning,
+            never a hang), run_service.stop_worker(), llm.release() drops
+            model refs + torch.cuda.empty_cache(); wired into lifespan.
+            Live check (real sockets): 10/10 PASS - server ready, 404
+            envelope + ACAO *, X-Request-ID echo, preflight 200 (allow-
+            methods listed, ACAO *), 422 envelope unaffected, then
+            CTRL_BREAK -> "queue drained; run worker stopped", "model
+            released; GPU memory freed", "shutdown complete", no
+            tracebacks. Note: uvicorn re-raises the captured SIGBREAK
+            AFTER a graceful shutdown (server.py capture_signals) so the
+            parent sees a signal exit -> Windows exit code 3, not 0; that
+            is intended uvicorn behavior, the log proves the graceful
+            path completed. Ctrl+C/SIGINT goes through the same
+            handle_exit path (uvicorn HANDLED_SIGNALS).
+
+================================================================================
+ALL PHASES COMPLETE (2026-12-23): Phases 1-7 done, Phase 8 (tests &
+demonstration) removed from scope per requirement. Backend: 5 LangGraph
+workflows behind one run infrastructure (202 + GET /runs/{id}), human-in-
+loop with interrupt/checkpointer, CORS + error envelopes + graceful
+shutdown verified over real HTTP.
+================================================================================
+
+================================================================================
+FRONTEND COMPLETE (2026-12-23): F1-F7 done — plan + conventions in
+frontend/PLAN.md, run docs in README.md (repo root).
+  Stack: Vite 8 + React 19 + TS 6 + Tailwind v4 + shadcn/ui (Radix, nova).
+  F1: fixed the real bug — src/index.css was 0 bytes so Tailwind never
+      loaded; added @/* alias (TS6: paths without baseUrl).
+  F2: shadcn init + 18 primitives in src/components/ui/.
+  F3: industry-standard layout — pages/ (1 per route), components/
+      {ui,layout,workflow}, hooks/, lib/, types/ (DTOs mirror
+      backend/app/schemas).
+  F4: typed API client + ApiError carrying {code, request_id};
+      useRunPolling (1.5s, backoff, stops on 4xx/terminal); Vite dev
+      proxy for /api AND /health (health is unprefixed — found live).
+  F5: dark studio theme (indigo brand, gradient headline, masked grid,
+      ambient glows), dashboard + 5 workflow pages + run inspector + 404,
+      human-review UX with live 50-word counter + attempt timeline.
+  F6: tsc -b 0 errors, eslint 0 errors, vite build ok (391kB JS /
+      94kB CSS), Tailwind utilities verified in dist CSS, live e2e
+      THROUGH THE PROXY: 422 envelope, conditional RAG run completed,
+      human create -> reject(attempt 2) -> approve -> completed.
+  F7: README.md + frontend/PLAN.md.
+================================================================================
